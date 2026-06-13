@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Il mastro · spese</title>
+  <meta name="description" content="Tracciamento spese personali su più mesi: entrate, uscite, categorie e andamento." />
+
+  <!-- PWA -->
+  <link rel="manifest" href="./manifest.json" />
+  <meta name="theme-color" content="#1c2b3a" />
+  <link rel="icon" href="./icon-192.png" />
+  <link rel="apple-touch-icon" href="./icon-192.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Il mastro" />
+
+  <style>
+    html, body { margin: 0; padding: 0; background: #f3efe6; }
+    #root { min-height: 100vh; }
+    /* schermata di caricamento prima che React parta */
+    #boot { font-family: system-ui, sans-serif; color: #8a8174; text-align: center; padding-top: 40vh; }
+  </style>
+
+  <!-- React + Babel via CDN: nessun build, gira aprendo la pagina -->
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+</head>
+<body>
+  <div id="root"><div id="boot">Caricamento…</div></div>
+
+  <script type="text/babel" data-presets="react">
+    const { useState, useEffect, useMemo, useRef } = React;
+
+    // ── Palette ──────────────────────────────────────────────────────
+    const INK = "#1c2b3a";
+    const PAPER = "#f3efe6";
+    const CARD = "#fbf9f4";
+    const COPPER = "#2f7d6b";
+    const SEAL = "#b23a48";
+    const MUTED = "#8a8174";
+    const LINE = "#e2dccf";
+
+    const MESI = ["Gen","Feb","Mar","Apr","Mag","Giu","Lug","Ago","Set","Ott","Nov","Dic"];
+    const MESI_LUNGHI = ["Gennaio","Febbraio","Marzo","Aprile","Maggio","Giugno","Luglio","Agosto","Settembre","Ottobre","Novembre","Dicembre"];
+
+    const CATEGORIE = [
+      { id: "casa", nome: "Casa & bollette", tipo: "uscita", colore: "#2f7d6b" },
+      { id: "spesa", nome: "Spesa", tipo: "uscita", colore: "#c98b3a" },
+      { id: "ristoranti", nome: "Ristoranti & bar", tipo: "uscita", colore: "#d4663f" },
+      { id: "trasporti", nome: "Trasporti", tipo: "uscita", colore: "#4a6fa5" },
+      { id: "abbonamenti", nome: "Abbonamenti", tipo: "uscita", colore: "#6b8e9c" },
+      { id: "svago", nome: "Svago", tipo: "uscita", colore: "#9c5fa3" },
+      { id: "salute", nome: "Salute", tipo: "uscita", colore: "#b23a48" },
+      { id: "shopping", nome: "Shopping", tipo: "uscita", colore: "#c77b9e" },
+      { id: "viaggi", nome: "Viaggi", tipo: "uscita", colore: "#3a8fa0" },
+      { id: "tasse", nome: "Tasse & imposte", tipo: "uscita", colore: "#7a6f5d" },
+      { id: "altro_u", nome: "Altro", tipo: "uscita", colore: "#8a8174" },
+      { id: "stipendio", nome: "Stipendio", tipo: "entrata", colore: "#2f7d6b" },
+      { id: "freelance", nome: "Freelance", tipo: "entrata", colore: "#3a9d7e" },
+      { id: "rimborsi", nome: "Rimborsi", tipo: "entrata", colore: "#5fa888" },
+      { id: "interessi", nome: "Interessi & rendite", tipo: "entrata", colore: "#7bb89a" },
+      { id: "regali", nome: "Regali", tipo: "entrata", colore: "#94c4ad" },
+      { id: "altro_e", nome: "Altro", tipo: "entrata", colore: "#8a8174" },
+    ];
+
+    const catById = (id) => CATEGORIE.find((c) => c.id === id) || CATEGORIE[CATEGORIE.length - 1];
+    const euro = (n) => n.toLocaleString("it-IT", { style: "currency", currency: "EUR", minimumFractionDigits: 2 });
+    const STORAGE_KEY = "mastro:voci:v2";
+
+    function App() {
+      const [voci, setVoci] = useState([]);
+      const [caricato, setCaricato] = useState(false);
+      const fileRef = useRef(null);
+
+      const oggi = new Date();
+      const [annoSel, setAnnoSel] = useState(oggi.getFullYear());
+      const [meseSel, setMeseSel] = useState(oggi.getMonth());
+
+      const oggiStr = oggi.toISOString().slice(0, 10);
+      const [tipo, setTipo] = useState("uscita");
+      const [data, setData] = useState(oggiStr);
+      const [desc, setDesc] = useState("");
+      const [imp, setImp] = useState("");
+      const [cat, setCat] = useState("casa");
+
+      // ── localStorage: carica / salva ─────────────────────────────
+      useEffect(() => {
+        try {
+          const raw = localStorage.getItem(STORAGE_KEY);
+          if (raw) setVoci(JSON.parse(raw));
+        } catch (e) { /* niente di salvato */ }
+        setCaricato(true);
+      }, []);
+
+      useEffect(() => {
+        if (!caricato) return;
+        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(voci)); }
+        catch (e) { console.error("Salvataggio non riuscito", e); }
+      }, [voci, caricato]);
+
+      const cambiaTipo = (t) => {
+        setTipo(t);
+        const primo = CATEGORIE.find((c) => c.tipo === t);
+        if (primo) setCat(primo.id);
+      };
+
+      const aggiungi = () => {
+        const valore = parseFloat(String(imp).replace(",", "."));
+        if (!desc.trim() || !valore || valore <= 0) return;
+        const nuova = {
+          id: Date.now() + "-" + Math.random().toString(36).slice(2, 7),
+          data, desc: desc.trim(), imp: valore, cat, tipo,
+        };
+        setVoci((v) => [nuova, ...v]);
+        setDesc(""); setImp("");
+      };
+
+      const rimuovi = (id) => setVoci((v) => v.filter((x) => x.id !== id));
+
+      // ── Esporta / Importa dati ───────────────────────────────────
+      const esporta = () => {
+        const blob = new Blob([JSON.stringify(voci, null, 2)], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `mastro-spese-${oggiStr}.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+      };
+
+      const importa = (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          try {
+            const arr = JSON.parse(reader.result);
+            if (!Array.isArray(arr)) throw new Error("formato non valido");
+            const ok = window.confirm(
+              `Importare ${arr.length} voci? Sostituiranno i dati attuali (${voci.length} voci).`
+            );
+            if (ok) setVoci(arr);
+          } catch (err) {
+            alert("File non valido. Serve un file .json esportato da questa app.");
+          }
+          e.target.value = "";
+        };
+        reader.readAsText(file);
+      };
+
+      const meseKeySel = `${annoSel}-${String(meseSel + 1).padStart(2, "0")}`;
+
+      const mesiConDatiAnno = useMemo(() => {
+        const set = new Set();
+        voci.forEach((v) => {
+          if (parseInt(v.data.slice(0, 4), 10) === annoSel) set.add(parseInt(v.data.slice(5, 7), 10) - 1);
+        });
+        return set;
+      }, [voci, annoSel]);
+
+      const vociMese = useMemo(
+        () => voci.filter((v) => v.data.slice(0, 7) === meseKeySel).sort((a, b) => b.data.localeCompare(a.data)),
+        [voci, meseKeySel]
+      );
+      const entrateMese = vociMese.filter((v) => v.tipo === "entrata").reduce((t, v) => t + v.imp, 0);
+      const usciteMese = vociMese.filter((v) => v.tipo === "uscita").reduce((t, v) => t + v.imp, 0);
+      const saldoMese = entrateMese - usciteMese;
+
+      const andamentoAnno = useMemo(() => {
+        return MESI.map((label, i) => {
+          const k = `${annoSel}-${String(i + 1).padStart(2, "0")}`;
+          const list = voci.filter((v) => v.data.slice(0, 7) === k);
+          const e = list.filter((v) => v.tipo === "entrata").reduce((t, v) => t + v.imp, 0);
+          const u = list.filter((v) => v.tipo === "uscita").reduce((t, v) => t + v.imp, 0);
+          return { i, label, entrate: e, uscite: u, saldo: e - u };
+        });
+      }, [voci, annoSel]);
+      const maxBar = Math.max(...andamentoAnno.map((a) => Math.max(a.entrate, a.uscite)), 1);
+
+      const perCat = useMemo(() => {
+        const m = {};
+        vociMese.filter((v) => v.tipo === "uscita").forEach((v) => (m[v.cat] = (m[v.cat] || 0) + v.imp));
+        return CATEGORIE.filter((c) => m[c.id]).map((c) => ({ ...c, tot: m[c.id] })).sort((a, b) => b.tot - a.tot);
+      }, [vociMese]);
+
+      const catDisponibili = CATEGORIE.filter((c) => c.tipo === tipo);
+      const titoloMese = `${MESI_LUNGHI[meseSel]} ${annoSel}`;
+      const annoCorrente = oggi.getFullYear();
+
+      return (
+        <div style={S.wrap}>
+          <style>{CSS}</style>
+
+          <header style={S.header}>
+            <div>
+              <div style={S.eyebrow}>Libro spese</div>
+              <h1 style={S.h1}>Il mastro</h1>
+            </div>
+            <div style={S.saldoBox}>
+              <div style={S.saldoLabel}>Saldo · {titoloMese}</div>
+              <div style={{ ...S.saldoVal, color: saldoMese >= 0 ? COPPER : SEAL }}>
+                {saldoMese >= 0 ? "+" : "−"}{euro(Math.abs(saldoMese)).replace("-", "")}
+              </div>
+            </div>
+          </header>
+
+          <section style={S.card}>
+            <div style={S.annoRow}>
+              <button onClick={() => setAnnoSel((a) => a - 1)} style={S.annoBtn} className="annoBtn" aria-label="Anno precedente">‹</button>
+              <div style={S.annoNum}>{annoSel}</div>
+              <button
+                onClick={() => setAnnoSel((a) => a + 1)}
+                style={{ ...S.annoBtn, ...(annoSel >= annoCorrente ? S.annoBtnOff : {}) }}
+                className="annoBtn" aria-label="Anno successivo" disabled={annoSel >= annoCorrente}
+              >›</button>
+              {(annoSel !== annoCorrente || meseSel !== oggi.getMonth()) && (
+                <button onClick={() => { setAnnoSel(annoCorrente); setMeseSel(oggi.getMonth()); }} style={S.oggiBtn} className="oggiBtn">oggi</button>
+              )}
+            </div>
+            <div style={S.mesiGrid}>
+              {MESI.map((m, i) => {
+                const attivo = i === meseSel;
+                const haDati = mesiConDatiAnno.has(i);
+                const futuro = annoSel === annoCorrente && i > oggi.getMonth();
+                return (
+                  <button key={m} onClick={() => setMeseSel(i)} className="meseBtn"
+                    style={{ ...S.meseBtn, ...(attivo ? S.meseBtnActive : {}), ...(futuro && !attivo ? S.meseBtnFuturo : {}) }}>
+                    {m}
+                    {haDati && !attivo && <span style={S.meseDot} />}
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          <section style={S.riepilogo}>
+            <div style={S.riepCol}>
+              <div style={S.riepLabel}>Entrate</div>
+              <div style={{ ...S.riepVal, color: COPPER }}>{euro(entrateMese)}</div>
+            </div>
+            <div style={S.riepDivider} />
+            <div style={S.riepCol}>
+              <div style={S.riepLabel}>Uscite</div>
+              <div style={{ ...S.riepVal, color: SEAL }}>{euro(usciteMese)}</div>
+            </div>
+          </section>
+
+          <section style={S.card}>
+            <div style={S.cardHead}>
+              <div style={S.cardLabel}>Andamento {annoSel}</div>
+              <div style={S.legend}>
+                <span style={S.legItem}><i style={{ ...S.legDot, background: COPPER }} /> entrate</span>
+                <span style={S.legItem}><i style={{ ...S.legDot, background: SEAL }} /> uscite</span>
+              </div>
+            </div>
+            <div style={S.bars}>
+              {andamentoAnno.map((a) => {
+                const attivo = a.i === meseSel;
+                const hE = a.entrate > 0 ? Math.max(4, (a.entrate / maxBar) * 96) : 0;
+                const hU = a.uscite > 0 ? Math.max(4, (a.uscite / maxBar) * 96) : 0;
+                const vuoto = a.entrate === 0 && a.uscite === 0;
+                return (
+                  <button key={a.i} onClick={() => setMeseSel(a.i)} className="barCol" style={S.barCol}>
+                    <div style={S.barPair}>
+                      <div style={{ ...S.bar, height: hE || 3, background: a.entrate > 0 ? COPPER : "#e6e1d5", opacity: attivo || vuoto ? 1 : 0.55 }} />
+                      <div style={{ ...S.bar, height: hU || 3, background: a.uscite > 0 ? SEAL : "#e6e1d5", opacity: attivo || vuoto ? 1 : 0.55 }} />
+                    </div>
+                    <div style={{ ...S.barLab, color: attivo ? INK : MUTED, fontWeight: attivo ? 700 : 500 }}>{a.label}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          <section style={S.card}>
+            <div style={S.cardLabel}>Nuova voce</div>
+            <div style={S.toggle}>
+              <button onClick={() => cambiaTipo("uscita")} className="tgl" style={{ ...S.tglBtn, ...(tipo === "uscita" ? { ...S.tglOn, background: SEAL } : {}) }}>Uscita</button>
+              <button onClick={() => cambiaTipo("entrata")} className="tgl" style={{ ...S.tglBtn, ...(tipo === "entrata" ? { ...S.tglOn, background: COPPER } : {}) }}>Entrata</button>
+            </div>
+            <div style={S.form}>
+              <input type="text" value={desc} onChange={(e) => setDesc(e.target.value)} onKeyDown={(e) => e.key === "Enter" && aggiungi()}
+                placeholder={tipo === "uscita" ? "Descrizione (es. spesa al mercato)" : "Descrizione (es. stipendio gennaio)"}
+                style={{ ...S.input, gridColumn: "1 / -1" }} />
+              <input type="number" inputMode="decimal" value={imp} onChange={(e) => setImp(e.target.value)} onKeyDown={(e) => e.key === "Enter" && aggiungi()} placeholder="€ 0,00" style={S.input} />
+              <input type="date" value={data} onChange={(e) => setData(e.target.value)} style={S.input} />
+              <select value={cat} onChange={(e) => setCat(e.target.value)} style={{ ...S.input, ...S.select, gridColumn: "1 / -1" }}>
+                {catDisponibili.map((c) => (<option key={c.id} value={c.id}>{c.nome}</option>))}
+              </select>
+              <button onClick={aggiungi} style={{ ...S.btn, background: tipo === "uscita" ? INK : COPPER }} className="btnAdd">
+                Registra {tipo === "uscita" ? "uscita" : "entrata"}
+              </button>
+            </div>
+          </section>
+
+          {perCat.length > 0 && (
+            <section style={S.card}>
+              <div style={S.cardLabel}>Dove vanno le uscite · {titoloMese}</div>
+              <div style={S.catBarTrack}>
+                {perCat.map((c) => (<div key={c.id} style={{ width: `${(c.tot / usciteMese) * 100}%`, background: c.colore }} title={`${c.nome} ${euro(c.tot)}`} />))}
+              </div>
+              <div style={S.catList}>
+                {perCat.map((c) => (
+                  <div key={c.id} style={S.catRow}>
+                    <span style={{ ...S.dot, background: c.colore }} />
+                    <span style={S.catName}>{c.nome}</span>
+                    <span style={S.catPct}>{Math.round((c.tot / usciteMese) * 100)}%</span>
+                    <span style={S.catVal}>{euro(c.tot)}</span>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          <section style={S.card}>
+            <div style={S.cardLabel}>Voci di {titoloMese} · {vociMese.length}</div>
+            {vociMese.length === 0 ? (
+              <div style={S.empty}>Nessuna voce per questo mese. Aggiungi la prima qui sopra.</div>
+            ) : (
+              <div>
+                {vociMese.map((v) => {
+                  const c = catById(v.cat);
+                  const isEnt = v.tipo === "entrata";
+                  return (
+                    <div key={v.id} style={S.voce} className="voce">
+                      <span style={{ ...S.vBar, background: c.colore }} />
+                      <div style={S.vMain}>
+                        <div style={S.vDesc}>{v.desc}</div>
+                        <div style={S.vMeta}>{c.nome} · {new Date(v.data).toLocaleDateString("it-IT", { day: "numeric", month: "short" })}</div>
+                      </div>
+                      <div style={{ ...S.vImp, color: isEnt ? COPPER : INK }}>{isEnt ? "+" : "−"}{euro(v.imp).replace("-", "")}</div>
+                      <button onClick={() => rimuovi(v.id)} style={S.del} className="del" aria-label="Elimina">×</button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          {/* ── Backup dati ─────────────────────────────────────────── */}
+          <section style={S.card}>
+            <div style={S.cardLabel}>Backup dati</div>
+            <div style={S.backupRow}>
+              <button onClick={esporta} style={S.backupBtn} className="backupBtn">Esporta (.json)</button>
+              <button onClick={() => fileRef.current && fileRef.current.click()} style={S.backupBtn} className="backupBtn">Importa (.json)</button>
+              <input ref={fileRef} type="file" accept="application/json,.json" onChange={importa} style={{ display: "none" }} />
+            </div>
+            <div style={S.backupHint}>Esporta per salvare una copia o spostare i dati su un altro dispositivo. L'importazione sostituisce i dati attuali.</div>
+          </section>
+
+          <footer style={S.footer}>I dati restano salvati nel browser di questo dispositivo.</footer>
+        </div>
+      );
+    }
+
+    const S = {
+      wrap: { maxWidth: 720, margin: "0 auto", padding: "28px 18px 60px", background: PAPER, minHeight: "100vh", fontFamily: "system-ui, -apple-system, sans-serif", color: INK },
+      header: { display: "flex", justifyContent: "space-between", alignItems: "flex-end", marginBottom: 20, gap: 16 },
+      eyebrow: { fontSize: 11, letterSpacing: "0.22em", textTransform: "uppercase", color: COPPER, fontWeight: 700 },
+      h1: { fontFamily: "Georgia, 'Times New Roman', serif", fontSize: 38, margin: "4px 0 0", fontWeight: 700, letterSpacing: "-0.01em" },
+      saldoBox: { textAlign: "right" },
+      saldoLabel: { fontSize: 12, color: MUTED, marginBottom: 2 },
+      saldoVal: { fontFamily: "Georgia, serif", fontSize: 28, fontWeight: 700, fontVariantNumeric: "tabular-nums" },
+
+      card: { background: CARD, border: `1px solid ${LINE}`, borderRadius: 14, padding: "18px", marginBottom: 16 },
+      cardHead: { display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 16, gap: 12, flexWrap: "wrap" },
+      cardLabel: { fontSize: 11, letterSpacing: "0.16em", textTransform: "uppercase", color: MUTED, fontWeight: 700, marginBottom: 16 },
+
+      annoRow: { display: "flex", alignItems: "center", gap: 12, marginBottom: 14 },
+      annoBtn: { background: "none", border: `1px solid ${LINE}`, borderRadius: 8, width: 30, height: 30, fontSize: 18, lineHeight: 1, color: INK, cursor: "pointer", padding: 0, fontFamily: "inherit", display: "flex", alignItems: "center", justifyContent: "center" },
+      annoBtnOff: { opacity: 0.3, cursor: "default" },
+      annoNum: { fontFamily: "Georgia, serif", fontSize: 22, fontWeight: 700, minWidth: 64, textAlign: "center", fontVariantNumeric: "tabular-nums" },
+      oggiBtn: { marginLeft: "auto", background: "none", border: `1px solid ${COPPER}`, color: COPPER, fontSize: 12, fontWeight: 700, cursor: "pointer", padding: "6px 12px", borderRadius: 8, fontFamily: "inherit", textTransform: "uppercase", letterSpacing: "0.08em" },
+      mesiGrid: { display: "grid", gridTemplateColumns: "repeat(6, 1fr)", gap: 6 },
+      meseBtn: { position: "relative", background: "#fff", border: `1px solid ${LINE}`, borderRadius: 8, padding: "9px 0", fontSize: 13, fontWeight: 600, color: INK, cursor: "pointer", fontFamily: "inherit" },
+      meseBtnActive: { background: INK, color: "#fff", borderColor: INK },
+      meseBtnFuturo: { color: "#c4bdae", background: "transparent" },
+      meseDot: { position: "absolute", bottom: 4, left: "50%", transform: "translateX(-50%)", width: 4, height: 4, borderRadius: "50%", background: COPPER },
+
+      riepilogo: { display: "flex", background: CARD, border: `1px solid ${LINE}`, borderRadius: 14, padding: "16px 18px", marginBottom: 16, alignItems: "center" },
+      riepCol: { flex: 1, textAlign: "center" },
+      riepDivider: { width: 1, alignSelf: "stretch", background: LINE, margin: "0 8px" },
+      riepLabel: { fontSize: 11, letterSpacing: "0.12em", textTransform: "uppercase", color: MUTED, fontWeight: 700, marginBottom: 4 },
+      riepVal: { fontFamily: "Georgia, serif", fontSize: 20, fontWeight: 700, fontVariantNumeric: "tabular-nums" },
+
+      legend: { display: "flex", gap: 12, marginBottom: 16 },
+      legItem: { display: "flex", alignItems: "center", gap: 5, fontSize: 11, color: MUTED, fontWeight: 600 },
+      legDot: { width: 8, height: 8, borderRadius: 2, display: "inline-block" },
+      bars: { display: "flex", gap: 4, alignItems: "flex-end", justifyContent: "space-between" },
+      barCol: { flex: 1, display: "flex", flexDirection: "column", alignItems: "center", gap: 6, background: "none", border: "none", cursor: "pointer", padding: "4px 0" },
+      barPair: { display: "flex", gap: 2, alignItems: "flex-end", height: 100 },
+      bar: { width: 7, borderRadius: "3px 3px 0 0", transition: "all .2s ease" },
+      barLab: { fontSize: 11 },
+
+      toggle: { display: "flex", gap: 6, marginBottom: 12, background: "#efeadf", padding: 4, borderRadius: 10 },
+      tglBtn: { flex: 1, background: "none", border: "none", borderRadius: 7, padding: "9px", fontSize: 14, fontWeight: 700, color: MUTED, cursor: "pointer", fontFamily: "inherit" },
+      tglOn: { color: "#fff" },
+
+      form: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 },
+      input: { border: `1px solid ${LINE}`, background: "#fff", borderRadius: 9, padding: "11px 12px", fontSize: 15, color: INK, fontFamily: "inherit", outline: "none", width: "100%", boxSizing: "border-box" },
+      select: { appearance: "none", cursor: "pointer" },
+      btn: { gridColumn: "1 / -1", color: "#fff", border: "none", borderRadius: 9, padding: "12px", fontSize: 15, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", letterSpacing: "0.01em" },
+
+      catBarTrack: { display: "flex", height: 12, borderRadius: 7, overflow: "hidden", marginBottom: 16, gap: 2 },
+      catList: { display: "flex", flexDirection: "column", gap: 9 },
+      catRow: { display: "flex", alignItems: "center", gap: 10, fontSize: 14 },
+      dot: { width: 9, height: 9, borderRadius: "50%", flexShrink: 0 },
+      catName: { fontWeight: 600 },
+      catPct: { marginLeft: "auto", color: MUTED, fontSize: 12, fontVariantNumeric: "tabular-nums" },
+      catVal: { fontVariantNumeric: "tabular-nums", fontWeight: 600, minWidth: 78, textAlign: "right" },
+
+      empty: { color: MUTED, fontSize: 14, padding: "8px 0", lineHeight: 1.5 },
+      voce: { display: "flex", alignItems: "center", gap: 12, padding: "12px 0", borderTop: `1px solid ${LINE}` },
+      vBar: { width: 4, height: 34, borderRadius: 4, flexShrink: 0 },
+      vMain: { flex: 1, minWidth: 0 },
+      vDesc: { fontWeight: 600, fontSize: 15, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+      vMeta: { fontSize: 12, color: MUTED, marginTop: 2 },
+      vImp: { fontVariantNumeric: "tabular-nums", fontWeight: 700, fontFamily: "Georgia, serif", fontSize: 15, whiteSpace: "nowrap" },
+      del: { background: "none", border: "none", color: "#c4bdae", fontSize: 22, lineHeight: 1, cursor: "pointer", padding: "0 2px", flexShrink: 0 },
+
+      backupRow: { display: "flex", gap: 10, marginBottom: 10 },
+      backupBtn: { flex: 1, background: "#fff", border: `1px solid ${LINE}`, borderRadius: 9, padding: "11px", fontSize: 14, fontWeight: 600, color: INK, cursor: "pointer", fontFamily: "inherit" },
+      backupHint: { fontSize: 12, color: MUTED, lineHeight: 1.5 },
+
+      footer: { textAlign: "center", fontSize: 12, color: MUTED, marginTop: 8 },
+    };
+
+    const CSS = `
+      .annoBtn:not(:disabled):hover { background: ${COPPER}; color: #fff; border-color: ${COPPER}; }
+      .oggiBtn:hover { background: ${COPPER}; color: #fff; }
+      .meseBtn:hover { border-color: ${COPPER}; }
+      .tgl:hover { color: ${INK}; }
+      .btnAdd:hover { filter: brightness(1.15); }
+      .barCol:hover .bar { opacity: 1 !important; }
+      .voce:first-of-type { border-top: none; }
+      .voce:hover .del { color: ${SEAL}; }
+      .del:hover { color: ${SEAL} !important; }
+      .backupBtn:hover { border-color: ${COPPER}; color: ${COPPER}; }
+      input:focus, select:focus { border-color: ${COPPER}; box-shadow: 0 0 0 3px rgba(47,125,107,.12); }
+      @media (max-width: 480px) { .barLab { font-size: 10px; } }
+    `;
+
+    ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+  </script>
+
+  <!-- Registrazione del service worker (path relativo: funziona sia in sottocartella che in root) -->
+  <script>
+    if ("serviceWorker" in navigator) {
+      window.addEventListener("load", () => {
+        navigator.serviceWorker.register("./service-worker.js").catch((e) => console.warn("SW non registrato:", e));
+      });
+    }
+  </script>
+</body>
+</html>
